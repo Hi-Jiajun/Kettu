@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,6 +30,10 @@ type stream struct {
 	// message is what was read last.
 	message []byte
 	head    [2]byte
+
+	closed atomic.Bool
+	// reading is held by the one who reads.
+	reading sync.Mutex
 }
 
 // Stream is the wire over a connected socket, of which `read` was taken already.
@@ -41,6 +46,11 @@ func Stream(conn net.Conn, read io.Reader) interface {
 }
 
 func (s *stream) Read() ([]byte, error) {
+	s.reading.Lock()
+	defer s.reading.Unlock()
+	if s.closed.Load() {
+		return nil, net.ErrClosed
+	}
 	var head [2]byte
 	if _, err := io.ReadFull(s.in, head[:]); err != nil {
 		return nil, err
@@ -50,6 +60,9 @@ func (s *stream) Read() ([]byte, error) {
 	_, err := io.ReadFull(s.in, s.message)
 	return s.message, err
 }
+
+// lastWords is how long the other side has to end a connection that this side ended.
+const lastWords = 5 * time.Second
 
 // sized is a buffer of this length, the same one when it is long enough.
 func sized(buffer []byte, length int) []byte {
@@ -70,7 +83,27 @@ func (s *stream) Write(message []byte) error {
 	return err
 }
 
-func (s *stream) Close() error { return s.conn.Close() }
+// Close ends this side. A system that is sent something after a connection was closed has the other side
+// lose what it did not read yet, such as why it ended, so that what still comes is taken for a while.
+func (s *stream) Close() error {
+	half, ok := s.conn.(interface{ CloseWrite() error })
+	if !ok {
+		return s.conn.Close()
+	}
+	if s.closed.Swap(true) {
+		return nil
+	}
+	s.conn.SetDeadline(time.Unix(1, 0)) // It ends a Read and a Write under way.
+	err := half.CloseWrite()
+	go func() {
+		s.reading.Lock()
+		defer s.reading.Unlock()
+		s.conn.SetReadDeadline(time.Now().Add(lastWords))
+		io.Copy(io.Discard, s.conn)
+		s.conn.Close()
+	}()
+	return err
+}
 
 // Socket is the wire over a WebSocket, whose binary messages are those of Noise.
 type Socket struct {

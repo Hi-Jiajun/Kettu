@@ -425,6 +425,18 @@ export class RemoteServer extends OwnRemoteServer {
     if (relay !== before[1]) void this.later('relayMoved', JSON.parse(relay) as Fields)
   }
 
+  /** The program has the agent host look up the file by its path, as a browser asks for it. */
+  override async frameFile(
+    token: string,
+    version: number | null,
+    file: string,
+  ): Promise<{ file: string; size: number; strict: boolean } | null> {
+    const at = `/${version === null ? '' : `_kettu/v/${version}/`}${file}`
+    type Found = { file: string; text: string; strict: boolean }
+    const found = await this.later<Found | null>('frameFile', { token, path: at })
+    return found && { file: found.file, size: found.text.length, strict: found.strict }
+  }
+
   override accountChanged(): void {
     this.look()
   }

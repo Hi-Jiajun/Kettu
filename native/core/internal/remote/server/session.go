@@ -80,6 +80,10 @@ type session struct {
 	pending map[int64]outbox.Trace
 	titles  titles
 	noted   map[int64]note
+	// asked has those who wait for what the session itself asks the agent host for, by the ids, which
+	// count down from -1.
+	asked     map[int64]chan message
+	lastAsked int64
 	// readsList tells that the device reads the list of relays. list and own are what it heard last.
 	readsList bool
 	list, own telling
@@ -90,7 +94,8 @@ type session struct {
 func newSession(c *connection, device devices.Device, version int, agent *port.Port) *session {
 	s := c.server
 	session := &session{server: s, device: device.ID, name: device.Name, version: version, since: time.Now(),
-		agent: agent, pending: map[int64]outbox.Trace{}, noted: map[int64]note{}}
+		agent: agent, pending: map[int64]outbox.Trace{}, noted: map[int64]note{},
+		asked: map[int64]chan message{}}
 	session.ctx, session.cancel = context.WithCancel(context.Background())
 	session.outbox = outbox.New(outbox.Options{
 		Acks: version >= protocol.Resume,

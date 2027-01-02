@@ -35,6 +35,8 @@ type call struct {
 	Attempt  string             `json:"attempt"`
 	Except   string             `json:"except"`
 	Project  string             `json:"project"`
+	Token    string             `json:"token"`
+	Path     string             `json:"path"`
 }
 
 // call does what the test asks of the server or what it stands on.
@@ -76,6 +78,13 @@ func (h *host) call(request *pipe.Request) any {
 		h.server.SetTerminal(c.On)
 	case "hostName":
 		h.server.SetHostName(name)
+	case "frameFile":
+		file, err := h.server.FrameFile(ctx, c.Token, c.Path, "en")
+		check(err)
+		if file == nil {
+			return nil
+		}
+		return file
 	case "account":
 		h.server.SetAccount(c.Text, c.Client)
 	case "relayMoved":

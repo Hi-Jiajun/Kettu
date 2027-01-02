@@ -142,6 +142,12 @@ func (s *session) request(m message) {
 		s.desktop.ask(m)
 	case m.method == "notifications.get" || m.method == "notifications.set":
 		s.askNotifications(m)
+	case m.method == "artifacts.openFrame":
+		s.openFrame(m)
+	case m.method == "artifacts.closeFrame":
+		s.closeFrame(m)
+	case m.method == "artifacts.frameRuntime":
+		s.frameRuntime(m)
 	default:
 		s.forward(m)
 	}
@@ -185,7 +191,7 @@ func (s *session) trace(id int64) outbox.Trace {
 // of the agent host, which checks them too.
 func forbidden(m message) bool {
 	switch m.method {
-	case "media.open", "media.authorize", "artifacts.content", "artifacts.runtime":
+	case "media.open", "media.authorize", "artifacts.content", "artifacts.served", "artifacts.runtime":
 		return true
 	case "attachments.add", "files.upload":
 		// The grant is for a file that a window of this computer was given.

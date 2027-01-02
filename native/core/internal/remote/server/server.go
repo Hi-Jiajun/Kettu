@@ -174,6 +174,7 @@ type Server struct {
 	connections map[*connection]bool
 	sessions    map[*session]bool
 	lanes       map[*dataLane]bool
+	frames      frames
 	// tokens name the sessions that a hello can go on with.
 	tokens map[string]*session
 	// focused is what each device showed last, which outlives its sessions.
@@ -703,6 +704,7 @@ func (s *Server) ended(session *session, token string) {
 	delete(s.sessions, session)
 	delete(s.tokens, token)
 	s.mu.Unlock()
+	s.frames.close(session, "")
 	// A device that was connected for months is not one unseen for as long.
 	s.Devices.Connected(session.device)
 	s.Activity.Ended(session.device)

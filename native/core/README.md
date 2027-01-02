@@ -104,6 +104,8 @@ Add a test for what the terminals do to `src/terminal-host`, and one for the way
 | `reach`    | The way to a relay, by its name or with the pin of its certificate            |
 | `relays`   | This computer signed in to its relays, and the devices that come through them |
 | `regions`  | Which relays those are: the signed list, and what is close to whom            |
+| `direct`   | The port where devices come without a relay, and how often they may try       |
+| `web`      | What browsers get at that port: the web client, artifacts, and a WebSocket    |
 | `protocol` | A device's hello, the host's welcome, and why a connection ends               |
 | `pairing`  | The codes that devices pair with, the digits that both screens show, the asks |
 | `devices`  | The paired devices, and when they were connected                              |

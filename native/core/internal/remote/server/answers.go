@@ -12,6 +12,7 @@ import (
 	"github.com/kettuai/kettu/native/core/internal/remote/outbox"
 	"github.com/kettuai/kettu/native/core/internal/remote/port"
 	"github.com/kettuai/kettu/native/core/internal/remote/protocol"
+	"github.com/kettuai/kettu/native/core/internal/remote/rpc"
 )
 
 // streamedOver is how long an answer is that goes as bytes, to a device that takes those. Small messages
@@ -40,7 +41,8 @@ func (s *session) heard(got port.Message) {
 		s.pass(m)
 	case m.isAnswer() && m.hasID:
 		if m.id < 0 {
-			return // The session asked for it, not the device.
+			s.answered(m)
+			return
 		}
 		s.noteAnswer(m)
 		switch {
@@ -53,6 +55,51 @@ func (s *session) heard(got port.Message) {
 		}
 	default:
 		s.pass(m)
+	}
+}
+
+// ask asks the agent host for what the session needs itself, under an id that no request of a device has.
+func (s *session) ask(ctx context.Context, method string, params any) (js.Value, *rpc.Error) {
+	answer := make(chan message, 1)
+	s.mu.Lock()
+	s.lastAsked--
+	id := s.lastAsked
+	s.asked[id] = answer
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.asked, id)
+	}()
+	s.agent.Send(js.Value(js.Stringify(struct {
+		Type   string `json:"type"`
+		ID     int64  `json:"id"`
+		Method string `json:"method"`
+		Params any    `json:"params"`
+	}{"request", id, method, params})))
+	var failed *rpc.Error
+	select {
+	case m := <-answer:
+		if m.kind == "response" {
+			return m.result, nil
+		}
+		failed = rpc.ErrorOf(m.text.Fields("error")[0])
+	case <-ctx.Done():
+	case <-s.ctx.Done():
+	}
+	if failed == nil {
+		failed = s.server.Texts.Error("internal", "remote.connectionEnded")
+	}
+	return nil, failed
+}
+
+// answered gives an answer to whoever of the session asked for it.
+func (s *session) answered(m message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if answer := s.asked[m.id]; answer != nil {
+		delete(s.asked, m.id)
+		answer <- m
 	}
 }
 
