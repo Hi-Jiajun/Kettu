@@ -148,7 +148,9 @@ export function accountIdentityChanged(before: AccountSnapshot, after: AccountSn
   if (beforeKind !== null && afterKind === null) return true
   if (beforeKind !== null && afterKind !== null && beforeKind !== afterKind) return true
   if (beforeKind !== null && afterKind !== null && beforeKind === afterKind) {
-    if (before.email !== null && after.email !== null && before.email !== after.email) return true
+    if (before.email !== null && after.email !== null && !sameEmail(before.email, after.email)) {
+      return true
+    }
     if (before.id && after.id && before.id !== after.id) return true
     if (beforeKind === 'external' && before.label && after.label && before.label !== after.label) {
       return true

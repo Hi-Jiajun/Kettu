@@ -16,13 +16,16 @@ import {
   antigravityUnifiedTokenFile,
   antigravityUsageProbeHome,
   detectAgyRecentAcpTransientNetworkError,
+  hashAgyTokenFile,
   isAgyExplicitAuthRejection,
+  isAgyOwnHomeTokenRenewed,
   isAgyTokenRefreshFailure,
   isAgyTransientNetworkError,
   parseAgyLogIdentity,
   probeAntigravityFolder,
   readAgyHomeTokenSummary,
   readAgyLogIdentity,
+  readAgyTokenDigests,
   readAgyTokenSummary,
   readDefaultAgyObservedIdentity,
   removeAgyLocalSignIn,
@@ -281,6 +284,136 @@ describe('antigravity native token summary inspection', () => {
       path: brokenUnifiedPath,
       kind: 'unified',
     })
+  })
+
+  it('keeps identityHash stable across routine OAuth refreshes and rotates it on identity changes', async () => {
+    const dir = await tempFolder('kettu-agy-digests-')
+    const basePath = await writeAgyTokenFile(
+      dir,
+      makeStoredTokenJson({
+        token: {
+          access_token: 'ya29.v1',
+          refresh_token: '1//stable-refresh',
+          expiry: '2027-01-01T00:00:00Z',
+          expires_in: 3600,
+          id_token: fakeJwt({ email: 'alice@example.com', iat: 100 }),
+        },
+        writer_id: 'writer-1',
+      }),
+    )
+    const d1 = await readAgyTokenDigests(basePath)
+    expect(d1.rawHash).toBe(await hashAgyTokenFile(basePath))
+    expect(d1.identityHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(d1.identityHash).not.toContain('stable-refresh')
+    expect(d1.identityHash).not.toContain('alice@example.com')
+
+    // Routine access-token refresh + casing-only email change: rawHash changes, identityHash stays stable.
+    await writeAgyTokenFile(
+      dir,
+      makeStoredTokenJson({
+        token: {
+          access_token: 'ya29.v2-refreshed',
+          refresh_token: '1//stable-refresh',
+          expiry: '2027-01-01T01:00:00Z',
+          expires_in: 3599,
+          id_token: fakeJwt({ email: 'Alice@Example.com', iat: 200 }),
+        },
+        id_token_email: 'Alice@Example.com',
+        writer_id: 'writer-2',
+      }),
+    )
+    const d2 = await readAgyTokenDigests(basePath)
+    expect(d2.rawHash).not.toBe(d1.rawHash)
+    expect(d2.identityHash).toBe(d1.identityHash)
+
+    // Changing refresh_token, auth_method, or email changes identityHash.
+    await writeAgyTokenFile(
+      dir,
+      makeStoredTokenJson({
+        token: { access_token: 'ya29.v2-refreshed', refresh_token: '1//rotated-refresh' },
+      }),
+    )
+    const dRefresh = await readAgyTokenDigests(basePath)
+    expect(dRefresh.identityHash).not.toBe(d1.identityHash)
+
+    await writeAgyTokenFile(dir, makeStoredTokenJson({ auth_method: 'gcp' }))
+    const dMethod = await readAgyTokenDigests(basePath)
+    expect(dMethod.identityHash).not.toBe(d1.identityHash)
+
+    await writeAgyTokenFile(dir, makeStoredTokenJson({ id_token_email: 'bob@example.com' }))
+    const dEmail = await readAgyTokenDigests(basePath)
+    expect(dEmail.identityHash).not.toBe(d1.identityHash)
+
+    // Access-token-only file has a rawHash but no identityHash.
+    await writeAgyTokenFile(
+      dir,
+      JSON.stringify({ token: { access_token: 'ya29.only', expiry: '2099-01-01T00:00:00Z' } }),
+    )
+    const dOpaque = await readAgyTokenDigests(basePath)
+    expect(dOpaque.rawHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(dOpaque.identityHash).toBeNull()
+
+    // Malformed JSON and empty file return rawHash with null identityHash.
+    await writeAgyTokenFile(dir, '{not-json')
+    const dBroken = await readAgyTokenDigests(basePath)
+    expect(dBroken.rawHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(dBroken.identityHash).toBeNull()
+
+    await writeAgyTokenFile(dir, '')
+    const dEmpty = await readAgyTokenDigests(basePath)
+    expect(dEmpty.rawHash).toMatch(/^[0-9a-f]{64}$/)
+    expect(dEmpty.identityHash).toBeNull()
+
+    // Oversized file (> 1 MiB), missing path, directory, and null fail closed cleanly.
+    const bigPath = path.join(dir, 'big-token.json')
+    await writeFile(bigPath, 'x'.repeat(1024 * 1024 + 1))
+    expect(await readAgyTokenDigests(bigPath)).toEqual({ rawHash: null, identityHash: null })
+    expect(await readAgyTokenDigests(path.join(dir, 'missing.json'))).toEqual({
+      rawHash: null,
+      identityHash: null,
+    })
+    expect(await readAgyTokenDigests(dir)).toEqual({ rawHash: null, identityHash: null })
+    expect(await readAgyTokenDigests(null)).toEqual({ rawHash: null, identityHash: null })
+  })
+
+  it('evaluates all identity transitions and boundary guards in isAgyOwnHomeTokenRenewed', () => {
+    const ids: Array<string | null> = [null, 'idA', 'idB']
+    for (const prevId of ids) {
+      for (const nextId of ids) {
+        const prev = { rawHash: 'h1', identityHash: prevId }
+        const next = { rawHash: 'h2', identityHash: nextId }
+        const bothNull = prevId === null && nextId === null
+        const idDiff = prevId !== nextId
+        const label = `prev=${String(prevId)} next=${String(nextId)}`
+        expect(isAgyOwnHomeTokenRenewed(prev, next, false, false), label).toBe(idDiff || bothNull)
+        expect(isAgyOwnHomeTokenRenewed(prev, next, true, false), label).toBe(idDiff)
+        expect(isAgyOwnHomeTokenRenewed(prev, next, false, true), label).toBe(true)
+        expect(isAgyOwnHomeTokenRenewed(prev, next, true, true), label).toBe(true)
+      }
+    }
+
+    // Missing or unchanged raw hashes always return false, even on recovery or identity mismatch.
+    const next = { rawHash: 'h2', identityHash: 'idB' }
+    expect(isAgyOwnHomeTokenRenewed(null, next, false, true)).toBe(false)
+    expect(isAgyOwnHomeTokenRenewed({ rawHash: null, identityHash: null }, next, false, true)).toBe(
+      false,
+    )
+    expect(
+      isAgyOwnHomeTokenRenewed(
+        { rawHash: 'h1', identityHash: 'idA' },
+        { rawHash: null, identityHash: null },
+        false,
+        true,
+      ),
+    ).toBe(false)
+    expect(
+      isAgyOwnHomeTokenRenewed(
+        { rawHash: 'h1', identityHash: 'idA' },
+        { rawHash: 'h1', identityHash: 'idB' },
+        false,
+        true,
+      ),
+    ).toBe(false)
   })
 })
 

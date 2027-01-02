@@ -253,6 +253,7 @@ describe('accountIdentityChanged', () => {
 
   it('detects conflicting emails despite matching ids', () => {
     const before = makeSnapshot({ id: 'one', email: 'a@example.com' })
+    expect(accountIdentityChanged(before, { ...before, email: 'A@Example.com' })).toBe(false)
     expect(accountIdentityChanged(before, { ...before, email: 'b@example.com' })).toBe(true)
   })
 

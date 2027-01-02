@@ -72,7 +72,8 @@ import {
 import {
   AGY_ISOLATION_MIN_VERSION,
   antigravityUsageProbeHome,
-  hashAgyTokenFile,
+  isAgyOwnHomeTokenRenewed,
+  readAgyTokenDigests,
   isAgyTransientNetworkError,
   readAgyHomeTokenSummary,
   readAgyLogIdentity,
@@ -2167,18 +2168,19 @@ export class UsageLimits {
         // Live `auth/status` is authoritative when the process supports it; avoid clearing its
         // account or toggling sign-in state based on absent local token files.
       } else if (summary.usable) {
-        const tokenHash = await hashAgyTokenFile(summary.path)
+        const next = await readAgyTokenDigests(summary.path)
         if (slot.agyStateEpoch !== epoch) {
           return { method: slot.signInMethod, accountSwitched: false }
         }
-        const prevTokenHash = slot.agyOwnHomeTokenHash
-        const tokenRenewed =
-          prevTokenHash !== null && tokenHash !== null && tokenHash !== prevTokenHash
-        const switched = Boolean(beforeEmail && email && beforeEmail !== email)
+        const prev = slot.agyOwnHomeTokenDigests
+        const sameAccount = Boolean(beforeEmail && email && sameEmail(beforeEmail, email))
+        const switched = Boolean(beforeEmail && email && !sameAccount)
+        const recover = slot.credentialExpired || slot.signIn === 'required'
+        const tokenRenewed = isAgyOwnHomeTokenRenewed(prev, next, sameAccount || switched, recover)
         if (slot.credentialExpired && !switched && !tokenRenewed) {
-          if (prevTokenHash === null && tokenHash !== null) slot.agyOwnHomeTokenHash = tokenHash
+          if (!prev?.rawHash && next.rawHash) slot.agyOwnHomeTokenDigests = next
         } else {
-          slot.agyOwnHomeTokenHash = tokenHash
+          slot.agyOwnHomeTokenDigests = next.rawHash ? next : null
           const label = summary.tierDisplayName ?? ''
           const tier = tokenTier(summary)
           if (slot.credentialExpired) {
@@ -2196,12 +2198,14 @@ export class UsageLimits {
             email !== null &&
             (slot.limitsUnsupported || slot.agyLimitsReason !== null)
           if (switched || tokenRenewed) {
+            const prevAcct = sameAccount && slot.account?.kind === 'account' ? slot.account : null
+            const nextTier = label ? tier : (tier ?? prevAcct?.tier)
             accountSwitched = true
             slot.account = {
               kind: 'account',
-              label,
-              email: email ?? slot.account?.email ?? null,
-              ...(tier ? { tier } : {}),
+              label: label || prevAcct?.label || '',
+              email: email ?? (sameAccount ? (slot.account?.email ?? null) : null),
+              ...(nextTier ? { tier: nextTier } : {}),
             }
             accountMoved(slot)
             this.resetLimitsBackoff(slot)
@@ -2246,8 +2250,8 @@ export class UsageLimits {
         const hadSignIn =
           slot.signIn === 'signed-in' ||
           slot.account?.kind === 'account' ||
-          slot.agyOwnHomeTokenHash !== null
-        slot.agyOwnHomeTokenHash = null
+          Boolean(slot.agyOwnHomeTokenDigests?.rawHash)
+        slot.agyOwnHomeTokenDigests = null
         if (slot.signIn !== 'required') {
           slot.signIn = 'required'
           changed = true

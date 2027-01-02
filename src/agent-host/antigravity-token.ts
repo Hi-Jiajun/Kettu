@@ -203,6 +203,54 @@ export async function hashAgyTokenFile(tokenPath: string | null): Promise<string
   }
 }
 
+/** Non-sensitive raw-file and stable-identity SHA-256 digests of an Antigravity token file. */
+export type AgyTokenDigests = { rawHash: string | null; identityHash: string | null }
+
+function hashAgyTokenIdentity(raw: Buffer): string | null {
+  try {
+    const text = raw.toString('utf8')
+    const token = asRecord(asRecord(JSON.parse(text.trim()))?.token)
+    const refreshToken = cleanString(token?.refresh_token)
+    if (!refreshToken) return null
+    const meta = inspectNativeAgyToken(text, 0)
+    const email = meta?.email?.toLowerCase() ?? ''
+    const key = JSON.stringify([refreshToken, meta?.authMethod ?? '', email])
+    return createHash('sha256').update(key).digest('hex')
+  } catch {
+    return null
+  }
+}
+
+/** Reads non-sensitive raw-file and stable-identity SHA-256 digests of an Antigravity token file. */
+export async function readAgyTokenDigests(tokenPath: string | null): Promise<AgyTokenDigests> {
+  const empty: AgyTokenDigests = { rawHash: null, identityHash: null }
+  if (!tokenPath) return empty
+  try {
+    const info = await stat(tokenPath)
+    if (!info.isFile() || info.size > MAX_TOKEN_FILE_BYTES) return empty
+    const raw = await readFile(tokenPath)
+    return {
+      rawHash: createHash('sha256').update(raw).digest('hex'),
+      identityHash: hashAgyTokenIdentity(raw),
+    }
+  } catch {
+    return empty
+  }
+}
+
+/** Reports whether a changed isolated Antigravity token file represents a renewal or switch. */
+export function isAgyOwnHomeTokenRenewed(
+  prev: AgyTokenDigests | null,
+  next: AgyTokenDigests,
+  hasBothEmails: boolean,
+  needsRecovery: boolean,
+): boolean {
+  const fileChanged = Boolean(prev?.rawHash && next.rawHash && next.rawHash !== prev.rawHash)
+  if (!fileChanged) return false
+  const identityChanged = (prev?.identityHash ?? null) !== next.identityHash
+  return needsRecovery || identityChanged || (next.identityHash === null && !hasBothEmails)
+}
+
 /** Deletes an environment variable from `out`, matching case-insensitively on Windows. */
 function unsetEnvKey(out: Env, name: string, platform: Platform): void {
   if (platform !== 'win32') {

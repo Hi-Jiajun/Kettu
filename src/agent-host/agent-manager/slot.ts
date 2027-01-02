@@ -19,6 +19,7 @@ import type { GrokCliIdentity, GrokSignIn } from '../vendor-usage/grok'
 import type { AddedAgent } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { AgentRun, ExitInfo } from '../agent-process'
+import type { AgyTokenDigests } from '../antigravity-token'
 import type { Provider as DshRoute } from '../dsh/credentials'
 import type { ClaudeConfigSnapshot } from '../claude/config-fingerprint'
 import type { CodexAuthSnapshot, CodexCatalogSnapshot } from '../codex/originator'
@@ -301,8 +302,8 @@ export class Slot {
   zcodeCredentialKey: string | null = null
   /** SHA-256 hash of the last observed Codebuddy CLI credential file + logout marker state. */
   codebuddyCredHash: string | null = null
-  /** SHA-256 hash of the last observed isolated Antigravity token file, for same-email renewal detection. */
-  agyOwnHomeTokenHash: string | null = null
+  /** Raw-file and stable-identity digests of the last observed isolated Antigravity token. */
+  agyOwnHomeTokenDigests: AgyTokenDigests | null = null
   /** Fresh Grok sign-in captured during cold launch so immediate `readGrokLimits` avoids a duplicate RPC. */
   grokFreshSignIn: { run: AgentRun | null; signIn: GrokSignIn } | null = null
   /** The capabilities of the last `initialize`, from this run or an earlier one. */

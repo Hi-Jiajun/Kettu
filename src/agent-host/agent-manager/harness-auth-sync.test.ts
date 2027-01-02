@@ -28,8 +28,10 @@ import { GROK } from '../agents/grok'
 import { OPENCODE } from '../agents/opencode'
 import {
   AGY_TOKEN_FILENAME,
+  AGY_UNIFIED_TOKEN_FILENAME,
   antigravityAuthWatchTargets,
   antigravityTokenFile,
+  antigravityUnifiedTokenFile,
   writeAgyTokenFile,
 } from '../antigravity-token'
 import type { AgentDefinition } from '../catalog'
@@ -43,6 +45,7 @@ import { tempFolder } from '../testing/temp'
 import { cursorAuthWatchTargets } from '../vendor-usage/cursor'
 import { claudeAuthWatchTargets } from './claude-auth-sync'
 import { codebuddyAuthWatchTargets, openCodeConnectedAccountsKey } from './harness-auth-sync'
+import type { Slot } from './slot'
 
 const BASE_CAPS: AgentInit['capabilities'] = {
   loadSession: true,
@@ -566,6 +569,506 @@ describe('Batch 2 harness auth and config sync', () => {
     expect(h.agents.status('antigravity~work').signIn).toBe('required')
     expect(h.agents.status('antigravity~work').account).toBeNull()
     expect(h.stops()).toBe(2)
+  })
+
+  it('ignores routine OAuth access-token refresh for isolated Antigravity, preserves plan label on same-email recovery, and resets label on email switch (#14583)', async () => {
+    const workDir = path.join(await tempFolder('kettu-agy-refresh-'), 'work')
+    const h = await createProcessHarness({
+      def: ANTIGRAVITY,
+      version: '1.5.32',
+      addedAgents: [
+        {
+          id: 'antigravity~work',
+          name: 'Work',
+          configDir: workDir,
+          created: true,
+        },
+      ],
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'Antigravity',
+            version: '1.5.32',
+            capabilities: BASE_CAPS,
+            authMethods: [],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    track(h.agents)
+
+    const writeUnified = (payload: Record<string, unknown>) =>
+      writeAgyTokenFile(workDir, JSON.stringify(payload), h.platform, AGY_UNIFIED_TOKEN_FILENAME)
+
+    await writeUnified({
+      token: {
+        access_token: 'ya29.token-v1',
+        refresh_token: '1//refresh-stable',
+        expiry: '2027-01-01T00:00:00Z',
+        expires_in: 3600,
+      },
+      writer_id: 'w1',
+      auth_method: 'oauth-personal',
+      id_token_email: 'work@example.com',
+      tier_display_name: 'Google AI Pro',
+    })
+
+    await h.agents.list()
+    // Drain the unawaited startup readSignInMethod fired by ensureReady (agents.ts:2040)
+    // before mutating the token file on disk so list() observes each transition directly.
+    const usageLimits = (
+      h.agents as unknown as {
+        usageLimits: { readSignInMethod: (s: Slot) => Promise<string | null> }
+      }
+    ).usageLimits
+    let startupRead: Promise<string | null> = Promise.resolve(null)
+    const origReadSignIn = usageLimits.readSignInMethod.bind(usageLimits)
+    vi.spyOn(usageLimits, 'readSignInMethod').mockImplementation((s) => {
+      startupRead = origReadSignIn(s)
+      return startupRead
+    })
+    await h.agents.ensureReady('antigravity~work')
+    await startupRead
+    h.accountChangedEvents.length = 0
+    const slot = (h.agents as unknown as { slots: Map<string, Slot> }).slots.get(
+      'antigravity~work',
+    )!
+    const epochBefore = slot.accountEpoch
+    const initialTier = h.agents.status('antigravity~work').account?.tier
+    expect(h.agents.status('antigravity~work').signIn).toBe('signed-in')
+    expect(h.agents.status('antigravity~work').account?.label).toBe('Google AI Pro')
+
+    // 1. Routine OAuth access-token refresh (same refresh_token & email, no tier_display_name).
+    await writeUnified({
+      token: {
+        access_token: 'ya29.token-v2-refreshed',
+        refresh_token: '1//refresh-stable',
+        expiry: '2027-01-01T01:00:00Z',
+        expires_in: 3599,
+      },
+      writer_id: 'w2',
+      auth_method: 'oauth-personal',
+      id_token_email: 'work@example.com',
+    })
+    await h.agents.list()
+    expect(h.accountChangedEvents).toEqual([])
+    expect(h.stops()).toBe(0)
+    expect(slot.accountEpoch).toBe(epochBefore)
+    expect(h.agents.status('antigravity~work').signIn).toBe('signed-in')
+    expect(h.agents.status('antigravity~work').account?.label).toBe('Google AI Pro')
+
+    // 2. Case-only email change alongside another access-token refresh stays on the same account.
+    await writeUnified({
+      token: {
+        access_token: 'ya29.token-v3-refreshed',
+        refresh_token: '1//refresh-stable',
+        expiry: '2027-01-01T02:00:00Z',
+      },
+      writer_id: 'w3',
+      auth_method: 'oauth-personal',
+      id_token_email: 'Work@Example.com',
+    })
+    await h.agents.list()
+    expect(h.accountChangedEvents).toEqual([])
+    expect(h.stops()).toBe(0)
+    expect(slot.accountEpoch).toBe(epochBefore)
+    expect(h.agents.status('antigravity~work').account?.label).toBe('Google AI Pro')
+
+    // 3. Mark expired: unchanged file stays required+expired; rewritten same-email file heals and keeps label.
+    h.agents.authRequired('antigravity~work', { credentialExpired: true })
+    await h.agents.list()
+    expect(h.agents.status('antigravity~work').signIn).toBe('required')
+    expect(h.agents.status('antigravity~work').credentialExpired).toBe(true)
+    expect(h.accountChangedEvents).toEqual([])
+    expect(h.stops()).toBe(0)
+
+    await writeUnified({
+      token: {
+        access_token: 'ya29.token-v4-healed',
+        refresh_token: '1//refresh-stable',
+        expiry: '2027-01-01T03:00:00Z',
+      },
+      writer_id: 'w4',
+      auth_method: 'oauth-personal',
+      id_token_email: 'work@example.com',
+    })
+    await h.agents.list()
+    expect(h.agents.status('antigravity~work').signIn).toBe('signed-in')
+    expect(h.agents.status('antigravity~work').credentialExpired).toBeUndefined()
+    expect(h.accountChangedEvents).toContain('antigravity~work')
+    const afterRecoveryEvents = h.accountChangedEvents.length
+    expect(h.stops()).toBe(1)
+    expect(slot.accountEpoch).toBe(epochBefore + 1)
+    expect(h.agents.status('antigravity~work').account?.label).toBe('Google AI Pro')
+    expect(h.agents.status('antigravity~work').account?.tier).toBe(initialTier)
+
+    // 4. Same-email new refresh_token re-login triggers accountChanged and preserves label.
+    await h.agents.ensureReady('antigravity~work')
+    await startupRead
+    await writeUnified({
+      token: {
+        access_token: 'ya29.token-v5-relogin',
+        refresh_token: '1//refresh-rotated',
+        expiry: '2027-01-01T04:00:00Z',
+      },
+      auth_method: 'oauth-personal',
+      id_token_email: 'work@example.com',
+    })
+    await h.agents.list()
+    expect(h.accountChangedEvents.length).toBeGreaterThan(afterRecoveryEvents)
+    const afterReloginEvents = h.accountChangedEvents.length
+    expect(h.stops()).toBe(2)
+    expect(slot.accountEpoch).toBe(epochBefore + 2)
+    expect(h.agents.status('antigravity~work').account?.label).toBe('Google AI Pro')
+
+    // 5. Switching to a different email without tier_display_name resets label/tier (no badge leak).
+    await h.agents.ensureReady('antigravity~work')
+    await startupRead
+    await writeUnified({
+      token: {
+        access_token: 'ya29.token-other',
+        refresh_token: '1//refresh-other',
+        expiry: '2027-01-01T05:00:00Z',
+      },
+      auth_method: 'oauth-personal',
+      id_token_email: 'other@example.com',
+    })
+    await h.agents.list()
+    expect(h.accountChangedEvents.length).toBeGreaterThan(afterReloginEvents)
+    expect(h.stops()).toBe(3)
+    expect(slot.accountEpoch).toBe(epochBefore + 3)
+    expect(h.agents.status('antigravity~work').account?.email).toBe('other@example.com')
+    expect(h.agents.status('antigravity~work').account?.label).toBe('')
+    expect(h.agents.status('antigravity~work').account?.tier).toBeUndefined()
+
+    // 6. Deleting the token clears stored token digests.
+    await rm(antigravityUnifiedTokenFile(workDir, h.platform), { force: true })
+    await h.agents.list()
+    expect(slot.agyOwnHomeTokenDigests).toBeNull()
+  })
+
+  it('distinguishes routine refresh from credential replacement for email-less isolated Antigravity tokens', async () => {
+    const opaqueDir = path.join(await tempFolder('kettu-agy-opaque-'), 'opaque')
+    const h = await createProcessHarness({
+      def: ANTIGRAVITY,
+      version: '1.5.32',
+      addedAgents: [
+        {
+          id: 'antigravity~opaque',
+          name: 'Opaque',
+          configDir: opaqueDir,
+          created: true,
+        },
+      ],
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'Antigravity',
+            version: '1.5.32',
+            capabilities: BASE_CAPS,
+            authMethods: [],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    track(h.agents)
+
+    await writeAgyTokenFile(
+      opaqueDir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.op-v1',
+          refresh_token: '1//opaque-refresh-v1',
+          expiry: '2099-01-01T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+      }),
+    )
+    await h.agents.list()
+    const opaqueLimits = (
+      h.agents as unknown as {
+        usageLimits: { readSignInMethod: (s: Slot) => Promise<string | null> }
+      }
+    ).usageLimits
+    let opaqueStartupRead: Promise<string | null> = Promise.resolve(null)
+    const origOpaqueReadSignIn = opaqueLimits.readSignInMethod.bind(opaqueLimits)
+    vi.spyOn(opaqueLimits, 'readSignInMethod').mockImplementation((s) => {
+      opaqueStartupRead = origOpaqueReadSignIn(s)
+      return opaqueStartupRead
+    })
+    await h.agents.ensureReady('antigravity~opaque')
+    await opaqueStartupRead
+    h.accountChangedEvents.length = 0
+    const slot = (h.agents as unknown as { slots: Map<string, Slot> }).slots.get(
+      'antigravity~opaque',
+    )!
+    const epochBefore = slot.accountEpoch
+
+    // Same refresh_token, new access_token -> no switch.
+    await writeAgyTokenFile(
+      opaqueDir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.op-v2',
+          refresh_token: '1//opaque-refresh-v1',
+          expiry: '2099-01-02T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+      }),
+    )
+    await h.agents.list()
+    expect(h.accountChangedEvents).toEqual([])
+    expect(h.stops()).toBe(0)
+    expect(slot.accountEpoch).toBe(epochBefore)
+
+    // Rotated refresh_token -> triggers accountChanged.
+    await writeAgyTokenFile(
+      opaqueDir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.op-v3',
+          refresh_token: '1//opaque-refresh-v2',
+          expiry: '2099-01-03T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+      }),
+    )
+    await h.agents.list()
+    expect(h.accountChangedEvents).toContain('antigravity~opaque')
+    const afterRotateEvents = h.accountChangedEvents.length
+    expect(h.stops()).toBe(1)
+    expect(slot.accountEpoch).toBe(epochBefore + 1)
+
+    // Access-token-only file replacement -> triggers accountChanged conservatively.
+    await h.agents.ensureReady('antigravity~opaque')
+    await opaqueStartupRead
+    await writeAgyTokenFile(
+      opaqueDir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.only-v1',
+          expiry: '2099-01-04T00:00:00Z',
+        },
+      }),
+    )
+    await h.agents.list()
+    expect(h.accountChangedEvents.length).toBeGreaterThan(afterRotateEvents)
+    const afterOnlyV1Events = h.accountChangedEvents.length
+    expect(h.stops()).toBe(2)
+
+    await h.agents.ensureReady('antigravity~opaque')
+    await opaqueStartupRead
+    await writeAgyTokenFile(
+      opaqueDir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.only-v2',
+          expiry: '2099-01-05T00:00:00Z',
+        },
+      }),
+    )
+    await h.agents.list()
+    expect(h.accountChangedEvents.length).toBeGreaterThan(afterOnlyV1Events)
+    const afterOnlyV2Events = h.accountChangedEvents.length
+    expect(h.stops()).toBe(3)
+    expect(slot.accountEpoch).toBe(epochBefore + 3)
+
+    // Reverse jump: access-token-only (identityHash=null) -> refresh_token (email-less) triggers switch.
+    await h.agents.ensureReady('antigravity~opaque')
+    await opaqueStartupRead
+    await writeAgyTokenFile(
+      opaqueDir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.op-back-to-refresh',
+          refresh_token: '1//opaque-refresh-v3',
+          expiry: '2099-01-06T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+      }),
+    )
+    await h.agents.list()
+    expect(h.accountChangedEvents.length).toBeGreaterThan(afterOnlyV2Events)
+    const afterJumpToOpaqueEvents = h.accountChangedEvents.length
+    expect(h.stops()).toBe(4)
+    expect(slot.accountEpoch).toBe(epochBefore + 4)
+
+    // Reverse jump: access-token-only (identityHash=null) -> refresh_token (email-bearing) triggers switch.
+    await h.agents.ensureReady('antigravity~opaque')
+    await opaqueStartupRead
+    await writeAgyTokenFile(
+      opaqueDir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.only-before-email',
+          expiry: '2099-01-07T00:00:00Z',
+        },
+      }),
+    )
+    await h.agents.list()
+    const afterOnlyV3Events = h.accountChangedEvents.length
+    expect(afterOnlyV3Events).toBeGreaterThan(afterJumpToOpaqueEvents)
+    expect(h.stops()).toBe(5)
+    expect(slot.accountEpoch).toBe(epochBefore + 5)
+
+    await h.agents.ensureReady('antigravity~opaque')
+    await opaqueStartupRead
+    await writeAgyTokenFile(
+      opaqueDir,
+      JSON.stringify({
+        token: {
+          access_token: 'ya29.with-email',
+          refresh_token: '1//email-refresh-v1',
+          expiry: '2099-01-08T00:00:00Z',
+        },
+        auth_method: 'oauth-personal',
+        id_token_email: 'newuser@example.com',
+      }),
+    )
+    await h.agents.list()
+    expect(h.accountChangedEvents.length).toBeGreaterThan(afterOnlyV3Events)
+    expect(h.stops()).toBe(6)
+    expect(slot.accountEpoch).toBe(epochBefore + 6)
+    expect(h.agents.status('antigravity~opaque').account?.email).toBe('newuser@example.com')
+  })
+
+  it('clears label, tier, and email when switching to an email-less isolated Antigravity token', async () => {
+    const dir = path.join(await tempFolder('kettu-agy-no-leak-'), 'acct')
+    const h = await createProcessHarness({
+      def: ANTIGRAVITY,
+      version: '1.5.32',
+      addedAgents: [
+        {
+          id: 'antigravity~acct',
+          name: 'Acct',
+          configDir: dir,
+          created: true,
+        },
+      ],
+      createConnection: () =>
+        ({
+          closed: new Promise<void>(() => {}),
+          isClosed: false,
+          initialize: async () => ({
+            name: 'Antigravity',
+            version: '1.5.32',
+            capabilities: BASE_CAPS,
+            authMethods: [],
+            raw: {},
+          }),
+          authenticate: async () => {},
+          logout: async () => {},
+          close: () => {},
+        }) as unknown as AgentConnection,
+    })
+    track(h.agents)
+
+    const writeUnified = (payload: Record<string, unknown>) =>
+      writeAgyTokenFile(dir, JSON.stringify(payload), h.platform, AGY_UNIFIED_TOKEN_FILENAME)
+
+    await writeUnified({
+      token: {
+        access_token: 'ya29.pro-v1',
+        refresh_token: '1//pro-refresh-v1',
+        expiry: '2099-01-01T00:00:00Z',
+      },
+      auth_method: 'oauth-personal',
+      id_token_email: 'work@example.com',
+      user_tier: 'g1-ultra-tier',
+      tier_display_name: 'Google AI Ultra',
+    })
+    await h.agents.list()
+    const usageLimits = (
+      h.agents as unknown as {
+        usageLimits: { readSignInMethod: (s: Slot) => Promise<string | null> }
+      }
+    ).usageLimits
+    let startupRead: Promise<string | null> = Promise.resolve(null)
+    const origReadSignIn = usageLimits.readSignInMethod.bind(usageLimits)
+    vi.spyOn(usageLimits, 'readSignInMethod').mockImplementation((s) => {
+      startupRead = origReadSignIn(s)
+      return startupRead
+    })
+    await h.agents.ensureReady('antigravity~acct')
+    await startupRead
+    h.accountChangedEvents.length = 0
+    const slot = (h.agents as unknown as { slots: Map<string, Slot> }).slots.get(
+      'antigravity~acct',
+    )!
+    const epochBefore = slot.accountEpoch
+    expect(h.agents.status('antigravity~acct').account?.label).toBe('Google AI Ultra')
+    expect(h.agents.status('antigravity~acct').account?.tier).toBe('20x')
+    expect(h.agents.status('antigravity~acct').account?.email).toBe('work@example.com')
+
+    // Email-bearing -> email-less new refresh_token without tier_display_name clears old metadata.
+    await writeUnified({
+      token: {
+        access_token: 'ya29.anon-v1',
+        refresh_token: '1//anon-refresh-v1',
+        expiry: '2099-01-02T00:00:00Z',
+      },
+      auth_method: 'oauth-personal',
+    })
+    await h.agents.list()
+    expect(h.accountChangedEvents).toContain('antigravity~acct')
+    const afterFirstSwitch = h.accountChangedEvents.length
+    expect(h.stops()).toBe(1)
+    expect(slot.accountEpoch).toBe(epochBefore + 1)
+    expect(h.agents.status('antigravity~acct').account).toEqual({
+      kind: 'account',
+      label: '',
+      email: null,
+    })
+
+    // Seed an email-less account with a plan label, then switch to another email-less refresh_token.
+    await h.agents.ensureReady('antigravity~acct')
+    await startupRead
+    await writeUnified({
+      token: {
+        access_token: 'ya29.anon-labeled',
+        refresh_token: '1//anon-refresh-v2',
+        expiry: '2099-01-03T00:00:00Z',
+      },
+      auth_method: 'oauth-personal',
+      user_tier: 'g1-ultra-tier',
+      tier_display_name: 'Google AI Ultra',
+    })
+    await h.agents.list()
+    const afterLabeledSwitch = h.accountChangedEvents.length
+    expect(afterLabeledSwitch).toBeGreaterThan(afterFirstSwitch)
+    expect(h.stops()).toBe(2)
+    expect(h.agents.status('antigravity~acct').account?.label).toBe('Google AI Ultra')
+    expect(h.agents.status('antigravity~acct').account?.tier).toBe('20x')
+
+    await h.agents.ensureReady('antigravity~acct')
+    await startupRead
+    await writeUnified({
+      token: {
+        access_token: 'ya29.anon-v3',
+        refresh_token: '1//anon-refresh-v3',
+        expiry: '2099-01-04T00:00:00Z',
+      },
+      auth_method: 'oauth-personal',
+    })
+    await h.agents.list()
+    expect(h.accountChangedEvents.length).toBeGreaterThan(afterLabeledSwitch)
+    expect(h.stops()).toBe(3)
+    expect(slot.accountEpoch).toBe(epochBefore + 3)
+    expect(h.agents.status('antigravity~acct').account).toEqual({
+      kind: 'account',
+      label: '',
+      email: null,
+    })
   })
 
   it('heals default Antigravity from required when a fresh local file token appears externally', async () => {
