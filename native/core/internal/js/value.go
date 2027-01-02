@@ -352,3 +352,13 @@ func Round(n float64) float64 {
 	}
 	return floor
 }
+
+// Len is a string's length as JavaScript counts it, in UTF-16 units.
+func Len(s string) (units int) {
+	for _, r := range s {
+		if units++; r > 0xffff {
+			units++
+		}
+	}
+	return units
+}

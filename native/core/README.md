@@ -37,6 +37,7 @@ What the program tells the host goes through `pipe.Stdout`. A pipe of Windows at
 | `internal/terminal`       | The terminals: their shells, output, titles, what agents do in them       |
 | `internal/terminal/pty`   | Pseudo-terminals and the process table of each system                     |
 | `internal/terminal/serve` | The way to the desktop app and to the daemon                              |
+| `internal/remote`         | What a remote connection says, in layers; see below                       |
 
 ## Changing a log reader
 
@@ -86,3 +87,20 @@ Add a test to `src/agent-host/search/core-search.test.ts`, which compares both w
 - macOS tells the name of a program far slower than its number. Ask for the name only when another program came to the foreground.
 
 Add a test for what the terminals do to `src/terminal-host`, and one for the way to them to `src/main/core-terminal.test.ts` or `src/daemon/core-terminals.test.ts`.
+
+## Changing the remote connection
+
+`internal/remote` speaks the protocol between a device and its host that `src/shared/remote` defines. Nothing uses it yet: devices still connect to the host in `src/remote-host`. Each layer is a package that knows only the ones below it:
+
+| Package    | What it does                                                                  |
+| ---------- | ----------------------------------------------------------------------------- |
+| `noise`    | The handshake, and the ciphers that come out of it                            |
+| `channel`  | Messages of any length over encrypted frames, a short one ahead of a long one |
+| `lane`     | Many streams over one channel, each with its own window                       |
+| `relay`    | What a relay and a host tell each other                                       |
+| `protocol` | A device's hello, the host's welcome, and why a connection ends               |
+| `pairing`  | The codes that devices pair with, and the digits that both screens show       |
+| `rpc`      | Errors as both sides write them                                               |
+| `vectors`  | Reads the files that both implementations are checked against, for the tests  |
+
+Phones and browsers of every version connect to one host, so what goes over the wire may not change by a byte. `src/shared/remote/*-vectors.json` holds examples that were recorded from TypeScript. `protocol-vectors.test.ts` beside them checks TypeScript against them and the tests of each package check Go. Write down a new message there first, then make both read it.

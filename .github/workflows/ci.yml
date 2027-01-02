@@ -66,7 +66,7 @@ jobs:
           else
             echo "bridge=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(native/core/|src/agent-host/(usage|acp|pi|core|files|threads|artifacts|bots/records)/|src/agent-host/files[.-]|src/agent-host/testing/(usage|files-core|threads-core|core-script)|tools/testing/core)' <<< "$changed"; then
+          if grep -qE '^(native/core/|src/agent-host/(usage|acp|pi|core|files|threads|artifacts|bots/records)/|src/agent-host/files[.-]|src/agent-host/testing/(usage|files-core|threads-core|core-script)|src/shared/remote/[a-z0-9-]+-vectors\.json|tools/testing/core)' <<< "$changed"; then
             echo "core=true" >> "$GITHUB_OUTPUT"
           else
             echo "core=false" >> "$GITHUB_OUTPUT"
