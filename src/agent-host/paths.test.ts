@@ -258,7 +258,7 @@ describe('isInside', () => {
 describe('absoluteKey and remembered eviction', () => {
   it('exports absoluteKey normalized by each platform rules', () => {
     expect(absoluteKey('/home/me/a/../b/', 'linux')).toBe('/home/me/b')
-    expect(absoluteKey('sub/dir', 'linux')).toBe(path.posix.resolve('sub/dir'))
+    expect(absoluteKey('/home/me//sub/./dir/', 'linux')).toBe('/home/me/sub/dir')
     expect(absoluteKey('C:\\Repo\\A\\..\\B\\', 'win32')).toBe('c:\\repo\\b')
     expect(absoluteKey('\\\\Server\\Share\\Dir\\', 'win32')).toBe('\\\\server\\share\\dir')
   })

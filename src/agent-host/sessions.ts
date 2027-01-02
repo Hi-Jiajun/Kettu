@@ -5252,7 +5252,9 @@ export class SessionManager {
         if (isInside(folder, worktree.path, platform)) return projectPath
         if (
           worktree.repositories.some(
-            (repo) => pathKey(repo.path, platform) === key || isInside(folder, repo.path, platform),
+            (repo) =>
+              repo.path !== '' &&
+              (pathKey(repo.path, platform) === key || isInside(folder, repo.path, platform)),
           )
         ) {
           return projectPath

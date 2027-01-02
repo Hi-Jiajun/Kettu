@@ -109,7 +109,9 @@ function syncWt(map: WtMap, prev: string[], next: string[], id: string, proj: st
     if (f) for (const key of next) map.get(key)?.set(id, proj)
     return
   }
+  const kept = new Set(next)
   for (const key of prev) {
+    if (kept.has(key)) continue
     const e = map.get(key)
     if (e && e.delete(id) && e.size === 0) map.delete(key)
   }
@@ -335,7 +337,8 @@ export class SessionIndexes {
     for (;;) {
       const parent = p.dirname(cur)
       if (parent === cur) return null
-      const hit = this.worktreePrefix.get(pathKey(parent, this.platform))?.values().next().value
+      const key = p === path.win32 ? pathKey(parent, this.platform) : parent
+      const hit = this.worktreePrefix.get(key)?.values().next().value
       if (hit !== undefined) return hit
       cur = parent
     }

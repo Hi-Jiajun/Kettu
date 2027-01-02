@@ -441,6 +441,94 @@ describe('SessionIndexes', () => {
     )
     expect(indexes.worktreeProject('/wt/new')).toBeNull()
   })
+
+  it('preserves shared worktree priority when an earlier session updates repositories', () => {
+    const indexes = new SessionIndexes('linux')
+    const state = { listed: true, inRecords: true, prepared: false }
+    const oid = (ch: string) => ch.repeat(40)
+
+    indexes.upsert(
+      makeRecord({
+        id: 's1',
+        projectPath: '/repo/a',
+        worktree: {
+          path: '/wt/priority',
+          branch: 'feat/p',
+          base: 'dev',
+          baseOid: oid('1'),
+          repositories: [{ repo: 'r1', path: '/wt/p-r1', base: 'dev', baseOid: oid('2') }],
+        },
+      }),
+      state,
+    )
+    indexes.upsert(
+      makeRecord({
+        id: 's2',
+        projectPath: '/repo/b',
+        worktree: {
+          path: '/wt/priority',
+          branch: 'feat/p',
+          base: 'dev',
+          baseOid: oid('1'),
+          repositories: [{ repo: 'r1', path: '/wt/p-r1', base: 'dev', baseOid: oid('2') }],
+        },
+      }),
+      state,
+    )
+    expect(indexes.worktreeProject('/wt/priority')).toBe('/repo/a')
+    expect(indexes.worktreeProject('/wt/priority/sub')).toBe('/repo/a')
+
+    // Replacing s1's repository keeps /wt/priority ordered ahead of s2 while dropping /wt/p-r1.
+    indexes.upsert(
+      makeRecord({
+        id: 's1',
+        projectPath: '/repo/a',
+        worktree: {
+          path: '/wt/priority',
+          branch: 'feat/p',
+          base: 'dev',
+          baseOid: oid('1'),
+          repositories: [{ repo: 'r2', path: '/wt/p-r2', base: 'dev', baseOid: oid('3') }],
+        },
+      }),
+      state,
+    )
+    expect(indexes.worktreeProject('/wt/priority')).toBe('/repo/a')
+    expect(indexes.worktreeProject('/wt/priority/sub')).toBe('/repo/a')
+    expect(indexes.worktreeProject('/wt/p-r1')).toBe('/repo/b')
+    expect(indexes.worktreeProject('/wt/p-r1/sub')).toBe('/repo/b')
+    expect(indexes.worktreeProject('/wt/p-r2')).toBe('/repo/a')
+    expect(indexes.worktreeProject('/wt/p-r2/sub')).toBe('/repo/a')
+  })
+
+  it('skips pathKey cache writes for POSIX ancestors during worktreeProject walks', () => {
+    const indexes = new SessionIndexes('linux')
+    indexes.upsert(
+      makeRecord({
+        id: 's-posix',
+        projectPath: '/repo/posix',
+        worktree: {
+          path: '/kettu-posix-walk',
+          branch: 'feat/w',
+          base: 'dev',
+          baseOid: '1'.repeat(40),
+          repositories: [
+            { repo: 'r', path: '/kettu-posix-walk/r', base: 'dev', baseOid: '2'.repeat(40) },
+          ],
+        },
+      }),
+      { listed: true, inRecords: true, prepared: false },
+    )
+    const spy = vi.spyOn(path.posix, 'normalize')
+    try {
+      expect(indexes.worktreeProject('/kettu-posix-walk-miss/a/b/c/d/e')).toBeNull()
+      // Only the queried folder itself is normalized (reused by absoluteKey), never ancestors.
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy).toHaveBeenCalledWith('/kettu-posix-walk-miss/a/b/c/d/e')
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })
 
 describe('Projects.list + SessionManager.projectActivitySnapshot integration', () => {
@@ -611,7 +699,7 @@ describe('Projects.list + SessionManager.projectActivitySnapshot integration', (
 
     const projects = new Projects({
       file: projectsFile(dir, () => {}),
-      platform: 'linux',
+      platform: process.platform,
       isDirectory: async () => true,
       realpath: async (p) => p,
       watchFolder: () => ({ close: () => {} }),
@@ -651,7 +739,7 @@ describe('Projects.list + SessionManager.projectActivitySnapshot integration', (
       diagnostics: new Diagnostics(),
       git: () => null,
       events,
-      platform: 'linux',
+      platform: process.platform,
       reportsDir: path.join(dir, 'reports'),
       settings: () =>
         ({
@@ -739,7 +827,7 @@ describe('Projects.list + SessionManager.projectActivitySnapshot integration', (
       store,
       readers: [],
       fromComputer: false,
-      platform: 'linux',
+      platform: process.platform,
       home: dir,
       env: async () => ({}),
       isScratch: () => false,
