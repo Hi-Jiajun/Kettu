@@ -47,13 +47,17 @@ async function check(pages: string[]) {
     on: true,
   }
   let listed: readonly unknown[] | null = null
+  let firstPage: { tools: readonly unknown[]; nextCursor?: string } | undefined
   const result = await checkMcp(server, new Map(), {
     env: process.env,
     home: dir,
     platform: process.platform as Platform,
-    listed: (tools) => (listed = tools),
+    listed: (tools, page) => {
+      listed = tools
+      firstPage = page
+    },
   })
-  return { result, listed: JSON.stringify(listed) }
+  return { result, listed: JSON.stringify(listed), firstPage }
 }
 
 describe('checkMcp', () => {
@@ -61,9 +65,19 @@ describe('checkMcp', () => {
     const first =
       '{"name":"a","inputSchema":{"type":"object","properties":{"__proto__":{"type":"string"}}}}'
     const second = '{"name":"b","inputSchema":{"type":"object"}}'
-    const { result, listed } = await check([`[${first}]`, `[${second}]`])
+    const { result, listed, firstPage } = await check([`[${first}]`, `[${second}]`])
     expect(result).toMatchObject({ state: 'connected', tools: 2 })
     expect(listed).toBe(`[${first},${second}]`)
+    expect(JSON.stringify(firstPage?.tools)).toBe(`[${first}]`)
+    expect(firstPage?.nextCursor).toBe('1')
+  })
+
+  it('omits nextCursor on firstPage for single-page servers', async () => {
+    const first = '{"name":"a","inputSchema":{"type":"object"}}'
+    const { result, firstPage } = await check([`[${first}]`])
+    expect(result).toMatchObject({ state: 'connected', tools: 1 })
+    expect(JSON.stringify(firstPage?.tools)).toBe(`[${first}]`)
+    expect(firstPage?.nextCursor).toBeUndefined()
   })
 
   it('takes nothing from a server whose tools are not what the protocol says', async () => {

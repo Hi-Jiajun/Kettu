@@ -35,8 +35,11 @@ interface CheckOptions {
   /** The server is at the address on this computer that its plugin declares. */
   declaredLocal?: boolean
   log?: LogFn
-  /** Every tool the server listed, once all pages were read. */
-  listed?(tools: readonly unknown[]): void
+  /** Every tool the server listed, once all pages were read, and the raw first page. */
+  listed?(
+    tools: readonly unknown[],
+    firstPage?: { tools: readonly unknown[]; nextCursor?: string },
+  ): void
 }
 
 function resultError(
@@ -187,6 +190,7 @@ export async function checkMcp(
     let tools = 0
     if (client.getServerCapabilities()?.tools) {
       tools = await run(async (signal) => {
+        let firstPage: { tools: readonly unknown[]; nextCursor?: string } | undefined
         const listed = await collectPaginatedItems<unknown>({
           serverName: server.name,
           log: options.log,
@@ -203,15 +207,17 @@ export async function checkMcp(
               { timeout: timeout + 1000, signal },
             )
             const page = ListToolsResultSchema.parse(answer)
+            const items = answer.tools as unknown[]
+            if (cursor === undefined) firstPage = { tools: items, nextCursor: page.nextCursor }
             // As the server wrote them, which is what the router compares and hands to agents: the
             // parsed ones lack a parameter named `__proto__`.
             return {
-              items: answer.tools as unknown[],
+              items,
               nextCursor: page.nextCursor,
             }
           },
         })
-        options.listed?.(listed)
+        options.listed?.(listed, firstPage)
         return listed.length
       })
     }

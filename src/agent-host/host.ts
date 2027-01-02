@@ -7503,16 +7503,21 @@ export class AgentHost {
     const going = this.mcpChecking.get(server.id)
     if (going) return going
     const changed = (check: McpCheck): McpCheck => {
+      const cached =
+        check.state === 'checking'
+          ? undefined
+          : this.mcpAnswers.get(server.id, specDigest(server.spec))?.lists['tools/list']
       if (
-        check.state === 'error' &&
-        (check.reason === 'exited' || check.reason === 'command-not-found')
+        cached &&
+        ((check.state === 'error' &&
+          (check.reason === 'exited' || check.reason === 'command-not-found')) ||
+          (check.state === 'connected' &&
+            check.tools === 0 &&
+            (!Array.isArray(cached.tools) ||
+              cached.tools.length > 0 ||
+              cached.nextCursor !== undefined)))
       ) {
         this.mcpAnswers.stale(server.id, ['tools/list'])
-      } else if (check.state === 'connected' && check.tools === 0) {
-        const cached = this.mcpAnswers.get(server.id, specDigest(server.spec))?.lists['tools/list']
-        if (Array.isArray(cached?.tools) && cached.tools.length > 0) {
-          this.mcpAnswers.stale(server.id, ['tools/list'])
-        }
       }
       this.mcpCheckStates.set(server.id, check)
       this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
@@ -7537,8 +7542,8 @@ export class AgentHost {
           publicFetch: this.publicNet,
           declaredLocal: this.plugins.declaresLocal(server),
           log: (level, message) => this.diagnostics.log(level, message),
-          listed: (tools) => {
-            this.staleMcpToolsIfChanged(server, tools)
+          listed: (tools, firstPage) => {
+            this.staleMcpToolsIfChanged(server, tools, firstPage)
             this.mcpToolChanges.seen(server.id, tools, 'list')
           },
         }),
@@ -7904,15 +7909,24 @@ export class AgentHost {
   }
 
   /** Clears cached `tools/list` when a full server check sees a different tool list. */
-  private staleMcpToolsIfChanged(server: MarketServer, tools: readonly unknown[]): void {
+  private staleMcpToolsIfChanged(
+    server: MarketServer,
+    tools: readonly unknown[],
+    firstPage?: { tools: readonly unknown[]; nextCursor?: string },
+  ): void {
     const cached = this.mcpAnswers.get(server.id, specDigest(server.spec))?.lists['tools/list']
     if (!cached) return
-    if (cached.nextCursor === undefined) {
-      if (!Array.isArray(cached.tools) || canonicalJson(cached.tools) !== canonicalJson(tools)) {
-        this.mcpAnswers.stale(server.id, ['tools/list'])
-      }
+    const pageStale =
+      !firstPage ||
+      !Array.isArray(cached.tools) ||
+      cached.nextCursor !== firstPage.nextCursor ||
+      cached.tools.some((tool) => !definitionOf(tool)) ||
+      canonicalJson(cached.tools) !== canonicalJson(firstPage.tools)
+    if (pageStale) {
+      this.mcpAnswers.stale(server.id, ['tools/list'])
       return
     }
+    if (cached.nextCursor === undefined) return
     const defMap = (items: readonly unknown[]): Record<string, unknown> =>
       Object.fromEntries(
         items.slice(0, MAX_SERVER_TOOLS).flatMap((item) => {
@@ -7920,24 +7934,15 @@ export class AgentHost {
           return def ? [[def.name, def] as const] : []
         }),
       )
-    const after = defMap(tools)
     const before = this.mcpToolChanges.latest(server.id)
-    const pageStale =
-      !Array.isArray(cached.tools) ||
-      cached.tools.some((tool) => {
-        const def = definitionOf(tool)
-        if (!def) return false
-        const kept = Object.hasOwn(after, def.name) ? after[def.name] : undefined
-        return kept === undefined || canonicalJson(kept) !== canonicalJson(def)
-      })
-    if (pageStale || before === null || canonicalJson(defMap(before)) !== canonicalJson(after)) {
+    if (before === null || canonicalJson(defMap(before)) !== canonicalJson(defMap(tools))) {
       this.mcpAnswers.stale(server.id, ['tools/list'])
     }
   }
 
   /** A server's tools differ from what was accepted in another way: clients and agents hear. */
   private mcpToolsChanged(serverId: string): void {
-    if (!this.mcpRouter.isListing) this.mcpAnswers.stale(serverId, ['tools/list'])
+    if (!this.mcpRouter.isListing(serverId)) this.mcpAnswers.stale(serverId, ['tools/list'])
     const server = this.tellMcpToolChanges(serverId)
     if (!server || toolGuard(server) !== 'hold') return
     this.mcpRouter.heldChanged(serverId)

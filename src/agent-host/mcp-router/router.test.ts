@@ -2,7 +2,7 @@ import http from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import os, { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -2283,5 +2283,52 @@ describe('McpRouter.tools() pagination safety (#11001)', () => {
     expect(tools.map((t) => t.name)).toEqual(['visible'])
     expect(remote.calls()).toBe(2)
     expect(logs).toEqual([])
+  })
+
+  it('scopes isListing(serverId) so listing server A does not block invalidating server B', async () => {
+    const serverA: MarketServer = { ...echo, id: 'manual:alpha', name: 'alpha' }
+    const serverB: MarketServer = { ...echo, id: 'manual:beta', name: 'beta' }
+    const answers = new Answers(null)
+    const digestA = specDigest(serverA.spec)
+    const digestB = specDigest(serverB.spec)
+    answers.opened(serverA.id, digestA, 'legacy', {
+      protocolVersion: '2025-06-18',
+      capabilities: { tools: {} },
+      serverInfo: { name: 'alpha', version: '1' },
+    })
+    answers.opened(serverB.id, digestB, 'legacy', {
+      protocolVersion: '2025-06-18',
+      capabilities: { tools: {} },
+      serverInfo: { name: 'beta', version: '1' },
+    })
+    answers.listed(serverB.id, digestB, 'tools/list', {
+      tools: [{ name: 'old-b', inputSchema: { type: 'object' } }],
+    })
+    const seen: { listingA?: boolean; listingB?: boolean } = {}
+    let routerRef: McpRouter | null = null
+    const tools = new ToolChanges(null, {
+      changed: (serverId) => {
+        if (serverId !== serverA.id || !routerRef) return
+        seen.listingA = routerRef.isListing(serverA.id)
+        seen.listingB = routerRef.isListing(serverB.id)
+        if (!routerRef.isListing(serverB.id)) answers.stale(serverB.id, ['tools/list'])
+      },
+    })
+    tools.seen(serverA.id, [{ name: 'old-a', inputSchema: { type: 'object' } }], 'list')
+    const { router } = await setup([serverA, serverB], {}, [serverA, serverB], tools, answers)
+    routerRef = router
+    expect(router.isListing(serverA.id)).toBe(false)
+    expect(router.isListing(serverB.id)).toBe(false)
+    const caller = {
+      key: 'c-iso',
+      sessionId: 's1',
+      folder: os.tmpdir(),
+      servers: new Set([serverA.id, serverB.id]),
+    }
+    await router.tools(serverA, caller)
+    expect(seen).toEqual({ listingA: true, listingB: false })
+    expect(answers.get(serverA.id, digestA)?.lists['tools/list']).toBeDefined()
+    expect(answers.get(serverB.id, digestB)?.lists['tools/list']).toBeUndefined()
+    expect(router.isListing(serverA.id)).toBe(false)
   })
 })
