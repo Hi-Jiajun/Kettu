@@ -70,7 +70,7 @@ func TestFile(t *testing.T) {
 		os.RemoveAll(folder)
 		os.WriteFile(folder, nil, 0o666)
 		var failures atomic.Int64
-		f = &File{name: name, log: func(string, string) { failures.Add(1) }, data: func() any { return n }}
+		f = &File{Wait: writeAfter, name: name, log: func(string, string) { failures.Add(1) }, data: func() any { return n }}
 		f.Changed()
 		if f.Flush() == nil || failures.Load() != 1 {
 			t.Errorf("says %d failures", failures.Load())

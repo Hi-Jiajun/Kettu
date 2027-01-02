@@ -100,6 +100,10 @@ Add a test for what the terminals do to `src/terminal-host`, and one for the way
 | `channel`  | Messages of any length over encrypted frames, a short one ahead of a long one |
 | `lane`     | Many streams over one channel, each with its own window                       |
 | `relay`    | What a relay and a host tell each other                                       |
+| `wire`     | The channel's messages over a TCP stream or a WebSocket                       |
+| `reach`    | The way to a relay, by its name or with the pin of its certificate            |
+| `relays`   | This computer signed in to its relays, and the devices that come through them |
+| `regions`  | Which relays those are: the signed list, and what is close to whom            |
 | `protocol` | A device's hello, the host's welcome, and why a connection ends               |
 | `pairing`  | The codes that devices pair with, the digits that both screens show, the asks |
 | `devices`  | The paired devices, and when they were connected                              |
@@ -109,6 +113,7 @@ Add a test for what the terminals do to `src/terminal-host`, and one for the way
 | `texts`    | What the users of the devices read, in the app's language                     |
 | `server`   | The connections: who may come in, their sessions, and who answers what        |
 | `state`    | The files all of this is kept in                                              |
+| `later`    | A lock whose holder leaves calls for when it is free                          |
 | `rpc`      | Errors as both sides write them                                               |
 | `vectors`  | Reads the files that both implementations are checked against, for the tests  |
 
@@ -116,6 +121,8 @@ Phones and browsers of every version connect to one host, so what goes over the 
 
 `src/remote-host/server.ts` and `internal/remote/server` are the same server twice until the TypeScript one goes, so a change of what a device may do or hears goes into both. `pnpm test:core` runs the tests of `RemoteServer` against this one (`src/remote-host/testing/server-core.ts` with `internal/remotetest`): the connections, the agent host's ports and all the questions to the app go through two pipes. Add a test to `src/remote-host/server.test.ts`; what depends on the clock goes to `server_test.go` here.
 
+- A package that tells its owner of something does so without a lock of its own (`later`), so that the owner may ask it anything at once.
+- What depends on time or on the network is tested in a `synctest` bubble, with `reach/reachtest` as the network.
 - A session is used by the goroutine that reads its connection, in its `turn`, and by those that read a port. Lock a side port before its session, and the session before the server.
 - What the agent host and the app write is passed on as it is. Only its type, its id and the fields named in the code are looked at, by JavaScript's rules: the last of two fields of one name counts.
 - The streams of data lanes, files, previews and remote desktop are not here yet, and the tests of those leave this server out.
