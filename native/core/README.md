@@ -19,6 +19,7 @@ What the program tells the host goes through `pipe.Stdout`. A pipe of Windows at
 | ------------------------- | ------------------------------------------------------------------------- |
 | `internal/pipe`           | The messages                                                              |
 | `internal/js`             | JSON, text and dates by JavaScript's rules, which the logs are written by |
+| `internal/disk`           | Files that are written whole or not at all                                |
 | `internal/sqlite`         | One connection to a database, with its statements kept ready              |
 | `internal/files`          | The lists of projects' files, and when they change                        |
 | `internal/files/watch`    | Changes in a folder, as each system tells them                            |
@@ -99,7 +100,10 @@ Add a test for what the terminals do to `src/terminal-host`, and one for the way
 | `lane`     | Many streams over one channel, each with its own window                       |
 | `relay`    | What a relay and a host tell each other                                       |
 | `protocol` | A device's hello, the host's welcome, and why a connection ends               |
-| `pairing`  | The codes that devices pair with, and the digits that both screens show       |
+| `pairing`  | The codes that devices pair with, the digits that both screens show, the asks |
+| `devices`  | The paired devices, and when they were connected                              |
+| `outbox`   | What waits for a device: its order, its pace, and what it gets again          |
+| `state`    | The files all of this is kept in                                              |
 | `rpc`      | Errors as both sides write them                                               |
 | `vectors`  | Reads the files that both implementations are checked against, for the tests  |
 

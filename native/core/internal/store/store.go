@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kettuai/kettu/native/core/internal/disk"
 	"github.com/kettuai/kettu/native/core/internal/sqlite"
 	"github.com/kettuai/kettu/native/core/internal/threads"
 )
@@ -246,7 +247,7 @@ func MoveAside(file string, now int64) (name, stamp string, err error) {
 	stamp = strings.NewReplacer(":", "-", ".", "-").Replace(time.UnixMilli(now).UTC().Format("2006-01-02T15:04:05.000Z"))
 	target := file + ".corrupt-" + stamp
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		if err := rename(file+suffix, target+suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := disk.Rename(file+suffix, target+suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", "", err
 		}
 	}
@@ -259,7 +260,7 @@ func (s *Store) moveAside(folder, stamp, what, then string) (stays bool) {
 		return false
 	}
 	target := folder + ".corrupt-" + stamp
-	err := rename(folder, target)
+	err := disk.Rename(folder, target)
 	switch {
 	case err == nil:
 		s.log("error", "%s was moved to %s", what, filepath.Base(target))
@@ -305,7 +306,7 @@ func (s *Store) attempt(run func() error) error {
 	switch code := sqlite.Code(err); {
 	case code == sqlite.Constraint:
 		return &Failure{Code: "conflict", Message: err.Error()}
-	case isFull(err), code == sqlite.Full, code == sqlite.IOErr && freeSpace(filepath.Dir(s.options.File)) < lowSpace:
+	case disk.IsFull(err), code == sqlite.Full, code == sqlite.IOErr && disk.FreeSpace(filepath.Dir(s.options.File)) < lowSpace:
 		return &Failure{Code: "full", Message: err.Error()}
 	}
 	return err

@@ -156,6 +156,68 @@ func (v Value) Noting(names ...string) (members []Member, met, ok bool) {
 	return members, r.met, true
 }
 
+// Fields are an object's members of these names, in this order. One that is not there is missing, as all
+// are for any other value.
+func (v Value) Fields(names ...string) []Value {
+	fields := make([]Value, len(names))
+	r := reader{text: v}
+	if !r.parts('{', func(written, value []byte) {
+		name := written[1 : len(written)-1]
+		if bytes.IndexByte(name, '\\') >= 0 {
+			name = []byte(unquoted(written))
+		}
+		for i := range names {
+			if string(name) == names[i] {
+				fields[i] = value
+			}
+		}
+	}) {
+		clear(fields)
+	}
+	return fields
+}
+
+// With is the object with this member set to a value, or without it when the value is missing. The
+// others stay as they are written.
+func (v Value) With(name string, value Value) Value {
+	out := append(make([]byte, 0, len(v)+len(name)+len(value)+4), '{')
+	add := func(written, value []byte) {
+		if len(out) > 1 {
+			out = append(out, ',')
+		}
+		out = append(append(append(out, written...), ':'), value...)
+	}
+	(&reader{text: v}).parts('{', func(written, value []byte) {
+		if unquoted(written) != name {
+			add(written, value)
+		}
+	})
+	if value.Exists() {
+		add([]byte(Stringify(name)), value)
+	}
+	return append(out, '}')
+}
+
+// Spread is an object with the members of both, as `{ ...a, ...b }` gives it.
+func Spread(a, b Value) Value {
+	members := a.Members()
+	for _, m := range b.Members() {
+		if at := slices.IndexFunc(members, func(other Member) bool { return other.Name == m.Name }); at >= 0 {
+			members[at].Value = m.Value
+		} else {
+			members = append(members, m)
+		}
+	}
+	out := append(make([]byte, 0, len(a)+len(b)), '{')
+	for i, m := range members {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(append(append(out, Stringify(m.Name)...), ':'), m.Value...)
+	}
+	return append(out, '}')
+}
+
 func index(name string) (uint32, bool) {
 	n, err := strconv.ParseUint(name, 10, 32)
 	if err != nil || n == math.MaxUint32 || strconv.FormatUint(n, 10) != name {

@@ -1,4 +1,4 @@
-package store
+package disk
 
 import (
 	"errors"
@@ -13,8 +13,8 @@ func isHeld(err error) bool {
 	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
 }
 
-// freeSpace is the room left where a folder is; one that cannot be asked counts as having room.
-func freeSpace(folder string) uint64 {
+// FreeSpace is the room left where a folder is; one that cannot be asked counts as having room.
+func FreeSpace(folder string) uint64 {
 	name, err := windows.UTF16PtrFromString(folder)
 	var free uint64
 	if err != nil || windows.GetDiskFreeSpaceEx(name, &free, nil, nil) != nil {

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/kettuai/kettu/native/core/internal/disk"
 )
 
 // The bytes of the artifacts' files are kept once for each hash, which any number of versions name.
@@ -30,9 +32,9 @@ func (s *Store) putContent(hash string, data []byte) error {
 		return err
 	}
 	temporary := file + "." + randomHex(4) + ".tmp"
-	err := writeWhole(temporary, data)
+	err := disk.WriteNew(temporary, data)
 	if err == nil {
-		err = rename(temporary, file)
+		err = disk.Rename(temporary, file)
 	}
 	if err != nil {
 		os.Remove(temporary)

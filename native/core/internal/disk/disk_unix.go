@@ -1,6 +1,6 @@
 //go:build !windows
 
-package store
+package disk
 
 import (
 	"errors"
@@ -15,8 +15,8 @@ func isHeld(err error) bool {
 	return errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) || errors.Is(err, unix.EBUSY)
 }
 
-// freeSpace is the room left where a folder is; one that cannot be asked counts as having room.
-func freeSpace(folder string) uint64 {
+// FreeSpace is the room left where a folder is; one that cannot be asked counts as having room.
+func FreeSpace(folder string) uint64 {
 	var stat unix.Statfs_t
 	if unix.Statfs(folder, &stat) != nil {
 		return math.MaxUint64

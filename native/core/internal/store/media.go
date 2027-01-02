@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kettuai/kettu/native/core/internal/disk"
 	"github.com/kettuai/kettu/native/core/internal/sqlite"
 )
 
@@ -190,7 +191,7 @@ func (s *Store) putMedia(session string, media Media, made map[string]bool) erro
 			_, err := s.db.Exec("INSERT OR IGNORE INTO blob_refs (session_id, hash, mime, size) VALUES (?, ?, ?, ?)", session, media.Hash, media.Mime, len(media.Data))
 			return err
 		}
-		if isFull(err) {
+		if disk.IsFull(err) {
 			return err
 		}
 		s.log("warn", "Keeping media in the database: %v", err)
@@ -232,8 +233,8 @@ func (s *Store) writeMedia(media Media) (wrote bool, err error) {
 	if err := os.MkdirAll(folder, 0o777); err != nil {
 		return false, err
 	}
-	temporary := filepath.Join(folder, fmt.Sprintf(".%s.%d.%s.tmp", media.Hash, os.Getpid(), randomHex(6)))
-	if err := writeWhole(temporary, media.Data); err != nil {
+	temporary := disk.Beside(target)
+	if err := disk.WriteNew(temporary, media.Data); err != nil {
 		os.Remove(temporary)
 		return false, err
 	}
@@ -242,7 +243,7 @@ func (s *Store) writeMedia(media Media) (wrote bool, err error) {
 		err = fmt.Errorf("external blob temp verification failed for %s", media.Hash)
 	}
 	if err == nil {
-		err = rename(temporary, target)
+		err = disk.Rename(temporary, target)
 	}
 	if err != nil {
 		os.Remove(temporary)
@@ -255,19 +256,6 @@ func randomHex(bytes int) string {
 	random := make([]byte, bytes)
 	rand.Read(random)
 	return hex.EncodeToString(random)
-}
-
-// writeWhole makes a new file and waits until its bytes are on the disk.
-func writeWhole(name string, data []byte) error {
-	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(data)
-	if err == nil {
-		err = file.Sync()
-	}
-	return errors.Join(err, file.Close())
 }
 
 // kept is the media of a session that outlives the rows that are written anew.
